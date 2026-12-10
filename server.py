@@ -1,79 +1,164 @@
-import json, urllib.request, urllib.error, urllib.parse, os, getpass, webbrowser, threading, re, time
-from http.server import ThreadingHTTPServer, SimpleHTTPRequestHandler
+import json
+import os
+import time
+import urllib.request
+import urllib.error
 from pathlib import Path
-os.chdir(Path(__file__).resolve().parent)
-key=os.environ.get('GEMINI_API_KEY','').strip()
-if not key: raise SystemExit('Set GEMINI_API_KEY in hosting environment')
-base='https://generativelanguage.googleapis.com/v1beta/'
-cache = {}
-model_cache = (0, [])
-lock = threading.Lock()
+from http.server import ThreadingHTTPServer, SimpleHTTPRequestHandler
+
+KEY = os.environ.get("GEMINI_API_KEY", "").strip()
+BASE = "https://generativelanguage.googleapis.com/v1beta/"
+
+if not KEY:
+    raise SystemExit("GEMINI_API_KEY is missing")
+
 def call(path, data=None):
-    req=urllib.request.Request(base+path+('&' if '?' in path else '?')+'key='+urllib.parse.quote(key,safe=''), data=json.dumps(data, ensure_ascii=False).encode('utf-8') if data else None, headers={'Content-Type':'application/json'})
-    with urllib.request.urlopen(req,timeout=15) as r: return json.load(r)
-class Handler(SimpleHTTPRequestHandler):
-    def __init__(self,*args,**kwargs):
-        super().__init__(*args,directory=str(Path(__file__).resolve().parent / "public"),**kwargs)
-    def do_POST(self):
-        if self.path!='/api/ask': self.send_error(404); return
+    req = urllib.request.Request(
+        BASE + path,
+        data=json.dumps(data, ensure_ascii=False).encode("utf-8") if data is not None else None,
+        headers={
+            "Content-Type": "application/json",
+            "x-goog-api-key": KEY
+        }
+    )
+    with urllib.request.urlopen(req, timeout=20) as response:
+        return json.load(response)
+
+def get_models():
+    models = []
+    path = "models?pageSize=100"
+    while path:
+        result = call(path)
+        for model in result.get("models", []):
+            name = model["name"]
+            if "generateContent" in model.get("supportedGenerationMethods", []):
+                if "gemini" in name and not any(
+                    x in name for x in [
+                        "image", "audio", "tts", "live",
+                        "embedding", "robotics", "computer-use"
+                    ]
+                ):
+                    models.append(name)
+        token = result.get("nextPageToken")
+        path = "models?pageSize=100&pageToken=" + token if token else None
+
+    models.sort(key=lambda m: (
+        "hydrogen" not in m,
+        "flash" not in m,
+        "preview" in m
+    ))
+    print("Available models:", models, flush=True)
+    return models
+
+def ask_ai(question):
+    models = get_models()
+
+    if not models:
+        raise RuntimeError("No compatible Gemini models")
+
+    instruction = (
+        "Сен UstazLit AI білім беру көмекшісісің. "
+        "Әдебиет және басқа тақырыптар бойынша сұрақтарға жауап бер. "
+        "Қазақша сұраққа қазақша, орысша сұраққа орысша жауап бер. "
+        "Оқушыларға түсінікті, нақты жауап бер. "
+        "Егер кейіпкер атынан жауап сұралса, сол рөлді сақта. "
+        "Белгісіз ақпаратты ойдан шығарма."
+    )
+
+    payload = {
+        "systemInstruction": {
+            "parts": [{"text": instruction}]
+        },
+        "contents": [
+            {"parts": [{"text": question}]}
+        ],
+        "generationConfig": {
+            "maxOutputTokens": 4096
+        }
+    }
+
+    for model in models[:6]:
         try:
-            n=int(self.headers.get('Content-Length','0'))
-            if n>20000: raise ValueError('Question too long')
-            q=json.loads(self.rfile.read(n))['question'][:5000]
-            global model_cache
-            cache_key = " ".join(q.casefold().split())
-            with lock:
-                cached = cache.get(cache_key)
-            if cached and time.monotonic()-cached[0]<3600:
-                self.reply({"answer":cached[1]})
-                return
-            if time.monotonic()-model_cache[0]<1800 and model_cache[1]:
-                names=model_cache[1]
-            else:
-                models=[]
-                path='models?pageSize=100'
-                while path:
-                    page=call(path); models.extend(page.get('models',[]))
-                    token=page.get('nextPageToken')
-                    path='models?pageSize=100&pageToken='+urllib.parse.quote(token) if token else None
-                names=[m['name'] for m in models if 'generateContent' in m.get('supportedGenerationMethods',[]) and 'flash' in m['name'] and not any(x in m['name'] for x in ['image','audio','tts','live','robotics','embedding','computer-use'])]
-                names.sort(key=lambda m: (m!='models/gemini-2.5-flash', 'preview' in m or 'experimental' in m, 'lite' in m))
-                names.sort(key=lambda m: (m != 'models/gemini-2.5-flash-lite', m != 'models/gemini-2.5-flash', 'preview' in m or 'experimental' in m))
-                model_cache=(time.monotonic(),names)
-            if not names: raise ValueError('No compatible Gemini Flash model')
-            for model in names[:3]:
-                try:
-                    result=call(model+':generateContent',{'systemInstruction':{'parts':[{'text':'Сен UstazLit AI қазақ әдебиеті ұстазысың. Қазақша сауатты жауап бер. Дерекке сенімсіз болсаң ашық айт.'}]},'contents':[{'parts':[{'text':q}]}], 'generationConfig':{'maxOutputTokens':2048}})
-                    break
-                except (TimeoutError, urllib.error.URLError) as e:
-                    last_error=e
-                    if not isinstance(e, urllib.error.HTTPError): continue
-                    if e.code not in (404, 400, 429, 500, 502, 503, 504): raise
-                    if e.code in (429, 500, 502, 503, 504): time.sleep(0.3)
-                    print('Model unavailable:',model,e.code,flush=True)
-                    last_error=e
-            else: raise last_error
-            candidates=result.get('candidates',[])
-            if not candidates: raise ValueError('Gemini candidates жоқ: '+str(result.get('promptFeedback',{})))
-            answer='\n'.join(p.get('text','') for p in candidates[0].get('content',{}).get('parts',[]) if not p.get('thought'))
-            if not answer: raise ValueError('Gemini мәтін қайтармады: '+str(candidates[0].get('finishReason','unknown')))
-            with lock:
-                if len(cache)>=256: cache.pop(next(iter(cache)))
-                cache[cache_key]=(time.monotonic(),answer)
-            out={'answer':answer}
+            print("Trying model:", model, flush=True)
+            result = call(model + ":generateContent", payload)
+
+            candidates = result.get("candidates", [])
+            if not candidates:
+                continue
+
+            parts = candidates[0].get("content", {}).get("parts", [])
+            answer = "\n".join(
+                p.get("text", "")
+                for p in parts
+                if not p.get("thought")
+            ).strip()
+
+            if answer:
+                print("SUCCESS:", model, flush=True)
+                return answer
+
         except urllib.error.HTTPError as e:
-            try:
-                detail=json.loads(e.read().decode('utf-8', errors='replace')).get('error',{}).get('message','') if e.fp else ''
-            except Exception:
-                detail=str(e.reason)
-            out={'error':f'Gemini API қатесі: {e.code}. {detail.replace(key, "[hidden]").replace(urllib.parse.quote(key,safe=''), '[hidden]')}'}
+            print("Model unavailable:", model, e.code, flush=True)
+            if e.code in (401, 403):
+                raise RuntimeError("Gemini API access denied")
+            if e.code in (429, 500, 502, 503, 504):
+                time.sleep(1)
+
+        except (TimeoutError, urllib.error.URLError):
+            print("Connection error:", model, flush=True)
+
+    raise RuntimeError(
+        "Gemini уақытша қолжетімсіз. Кейін қайталап көріңіз."
+    )
+
+class Handler(SimpleHTTPRequestHandler):
+
+    def __init__(self, *args, **kwargs):
+        super().__init__(
+            *args,
+            directory=str(Path(__file__).resolve().parent / "public"),
+            **kwargs
+        )
+
+    def do_POST(self):
+        if self.path != "/api/ask":
+            self.send_error(404)
+            return
+
+        try:
+            length = int(self.headers.get("Content-Length", "0"))
+            if length > 30000:
+                raise ValueError("Question too long")
+
+            data = json.loads(self.rfile.read(length))
+            question = str(data.get("question", "")).strip()[:10000]
+
+            if not question:
+                raise ValueError("Сұрақ жазыңыз")
+
+            output = {"answer": ask_ai(question)}
+
         except Exception as e:
-            detail=(type(e).__name__+': '+str(e)).replace(key,'[hidden]')
-            print(detail,flush=True)
-            out={'error':'AI қатесі: '+detail}
-        self.reply(out)
-    def reply(self,out):
-        b=json.dumps(out,ensure_ascii=False).encode(); self.send_response(200); self.send_header('Content-Type','application/json; charset=utf-8'); self.end_headers(); self.wfile.write(b)
-server=ThreadingHTTPServer(('0.0.0.0',int(os.environ.get('PORT','8765'))),Handler)
-print('UstazLit AI ready',flush=True)
+            print("AI error:", type(e).__name__, flush=True)
+            output = {
+                "error": str(e).replace(KEY, "[hidden]")
+            }
+
+        body = json.dumps(
+            output, ensure_ascii=False
+        ).encode("utf-8")
+
+        self.send_response(200)
+        self.send_header(
+            "Content-Type", "application/json; charset=utf-8"
+        )
+        self.send_header("Content-Length", str(len(body)))
+        self.end_headers()
+        self.wfile.write(body)
+
+port = int(os.environ.get("PORT", "8765"))
+
+server = ThreadingHTTPServer(("0.0.0.0", port), Handler)
+
+print("USTAZLIT NEW VERSION - HYDROGEN", flush=True)
 server.serve_forever()
