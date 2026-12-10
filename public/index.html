@@ -478,7 +478,7 @@ function topicNotesMarkup(group){
  const oral=group==='Ауыз',key=oral?'oral':'written';
  const title=oral?tr('Ауыз әдебиеті бойынша материалдар','Материалы по устному народному творчеству'):tr('Жазба әдебиеті бойынша материалдар','Материалы по письменной литературе');
  const source=(lang==='kk'?(data.notes[key]||[]).map(p=>{const text=esc(p.text);if(p.isHeading)return '<h4>'+text+'</h4>';if(p.links&&p.links.length)return '<p>'+text+' '+p.links.map(x=>'<a href=\"'+esc(x.url)+'\" target=\"_blank\" rel=\"noopener\">'+esc(x.label||'Ашу')+'</a>').join(' ')+'</p>';return '<p>'+text+'</p>'}).join(''):'');
- const summaries=RU.map((d,i)=>d[1]===group?'<article class=\"card\" style=\"margin:12px 0\"><h3>'+esc(lang==='ru'?d[0]:D[i][0])+'</h3><p>'+esc(lang==='ru'?d[2]:D[i][2])+'</p>'+(lang==='kk'?((NOTES[i]||'').split(String.fromCharCode(10)).map(x=>x.startsWith('## ')?'<h4>'+esc(x.slice(3))+'</h4>':x?'<p>'+esc(x)+'</p>':'').join('')):'')+'</article>':'').join('');
+ const summaries=RU.map((d,i)=>d[1]===group?'<article class=\"card\" style=\"margin:12px 0\"><h3>'+esc(lang==='ru'?d[0]:D[i][0])+'</h3><p>'+esc(lang==='ru'?d[2]:D[i][2])+'</p>'+(true?(((lang==='kk'?LONG_NOTES[i]:NOTES[i])||'').split(String.fromCharCode(10)).map(x=>x.startsWith('## ')?'<h4>'+esc(x.slice(3))+'</h4>':x?'<p>'+esc(x)+'</p>':'').join('')):'')+'</article>':'').join('');
  const fullSource=lang==='kk'?'<details class=\"card\"><summary><b>Құжаттағы толық материалды ашу</b></summary>'+source+'</details>':'';
  return '<section class=\"topic-notes\"><h3>'+title+'</h3>'+summaries+fullSource+'</section>';
 }
